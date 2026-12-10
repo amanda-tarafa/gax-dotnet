@@ -61,23 +61,28 @@ namespace Google.Api.Gax
             var metadataUrl = $"http://{GetEffectiveMetadataHost()}/computeMetadata/v1/?recursive=true";
             // Using the built-in HttpClient, as we want bare bones functionality - we'll control retries.
             // Use the same one across all attempts, which may contribute to speedier retries.
-            using (var httpClient = new HttpClient())
+            using (var handler = new HttpClientHandler())
+            using (var httpClient = new HttpClient(handler, disposeHandler: false))
             {
                 for (int i = 0; i < metadataServerPingAttempts; i++)
                 {
                     try
                     {
-                        var cts = new CancellationTokenSource(timeout);
-                        var httpRequest = new HttpRequestMessage(HttpMethod.Get, metadataUrl);
-                        httpRequest.Headers.Add(metadataFlavorKey, metadataFlavorValue); // Required for any query.
-                        var response = await httpClient.SendAsync(httpRequest, cts.Token).ConfigureAwait(false);
-                        if (response.StatusCode == HttpStatusCode.OK
-                            && response.Headers.TryGetValues(metadataFlavorKey, out var metadataValues)
-                            && metadataValues.Contains(metadataFlavorValue)
-                            && response.Content.Headers.ContentLength < maxContentLength)
+                        using (var cts = new CancellationTokenSource(timeout))
+                        using (var httpRequest = new HttpRequestMessage(HttpMethod.Get, metadataUrl))
                         {
-                            // Valid response from metadata server.
-                            return await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                            httpRequest.Headers.Add(metadataFlavorKey, metadataFlavorValue); // Required for any query.
+                            using (var response = await httpClient.SendAsync(httpRequest, cts.Token).ConfigureAwait(false))
+                            {
+                                if (response.StatusCode == HttpStatusCode.OK
+                                    && response.Headers.TryGetValues(metadataFlavorKey, out var metadataValues)
+                                    && metadataValues.Contains(metadataFlavorValue)
+                                    && response.Content.Headers.ContentLength < maxContentLength)
+                                {
+                                    // Valid response from metadata server.
+                                    return await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                                }
+                            }
                         }
                     }
                     catch

@@ -131,40 +131,42 @@ namespace Google.Api.Gax
                     // Check that cert is trusted, and that the root ca is the kubernetes-provided ca
                     return chain.Build(cert) && chain.ChainElements[chain.ChainElements.Count - 1].Certificate.Thumbprint == kubernetesCaCert.Thumbprint;
                 };
-            var handler = new HttpClientHandler();
-#if NETSTANDARD2_0_OR_GREATER
-            handler.ServerCertificateCustomValidationCallback = serverCertificateCustomValidationCallback;
-#elif NET462
-            // .NET 4.6.2 supposedly supports .NET Standard (which defines HttpClientHandler.ServerCertificateCustomValidationCallback),
-            // but doesn't actually have that property. On the othe hand, it's possible that we're using this build of the library due to
-            // targeting a later version of .NET Framework.
-            // Rather than adding another target just for this oddity, let's set the property by reflection if we can.
-            // If we can't, the HTTP call is likely to fail below, but we'll handle it in the same way as anything else.
-            var callbackProperty = typeof(HttpClientHandler).GetProperty("ServerCertificateCustomValidationCallback", BindingFlags.Instance | BindingFlags.Public);
-            if (callbackProperty?.CanWrite == true && callbackProperty.GetSetMethod().IsPublic)
-            {
-                callbackProperty.SetValue(handler, serverCertificateCustomValidationCallback);
-            }
-#else
-#error Unsupported platform
-#endif
             string namespaceJson = null;
             string podJson = null;
             // TODO: Consider retrying.
-            using (var client = new HttpClient(handler))
+            using (var handler = new HttpClientHandler())
             {
-                client.Timeout = TimeSpan.FromSeconds(1);
-                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", kubernetesToken);
-                var urlNamespace = $"{baseUrl}/namespaces/{kubernetesNamespace}";
-                var urlPod = $"{baseUrl}/namespaces/{kubernetesNamespace}/pods/{podName}";
-                try
+#if NETSTANDARD2_0_OR_GREATER
+                handler.ServerCertificateCustomValidationCallback = serverCertificateCustomValidationCallback;
+#elif NET462
+                // .NET 4.6.2 supposedly supports .NET Standard (which defines HttpClientHandler.ServerCertificateCustomValidationCallback),
+                // but doesn't actually have that property. On the othe hand, it's possible that we're using this build of the library due to
+                // targeting a later version of .NET Framework.
+                // Rather than adding another target just for this oddity, let's set the property by reflection if we can.
+                // If we can't, the HTTP call is likely to fail below, but we'll handle it in the same way as anything else.
+                var callbackProperty = typeof(HttpClientHandler).GetProperty("ServerCertificateCustomValidationCallback", BindingFlags.Instance | BindingFlags.Public);
+                if (callbackProperty?.CanWrite == true && callbackProperty.GetSetMethod().IsPublic)
                 {
-                    namespaceJson = await client.GetStringAsync(urlNamespace).ConfigureAwait(false);
-                    podJson = await client.GetStringAsync(urlPod).ConfigureAwait(false);
+                    callbackProperty.SetValue(handler, serverCertificateCustomValidationCallback);
                 }
-                catch
+#else
+#error Unsupported platform
+#endif
+                using (var client = new HttpClient(handler, disposeHandler: false))
                 {
-                    // Ignore all errors
+                    client.Timeout = TimeSpan.FromSeconds(1);
+                    client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", kubernetesToken);
+                    var urlNamespace = $"{baseUrl}/namespaces/{kubernetesNamespace}";
+                    var urlPod = $"{baseUrl}/namespaces/{kubernetesNamespace}/pods/{podName}";
+                    try
+                    {
+                        namespaceJson = await client.GetStringAsync(urlNamespace).ConfigureAwait(false);
+                        podJson = await client.GetStringAsync(urlPod).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Ignore all errors
+                    }
                 }
             }
             return new KubernetesData
