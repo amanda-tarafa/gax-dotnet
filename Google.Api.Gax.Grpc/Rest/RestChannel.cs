@@ -23,6 +23,10 @@ namespace Google.Api.Gax.Grpc.Rest
     /// The channel is aware of which APIs it supports, so that it's able to perform the
     /// appropriate request translation.
     /// </summary>
+    /// <remarks>
+    /// By default, this channel creates an <see cref="HttpClient"/> with automatic HTTP redirects disabled.
+    /// Any custom <see cref="HttpClient"/> passed to this channel should also disable automatic HTTP redirects.
+    /// </remarks>
     internal sealed class RestChannel : ChannelBase
     {
         private static readonly string RestVersion = new VersionHeaderBuilder()
@@ -53,12 +57,40 @@ namespace Google.Api.Gax.Grpc.Rest
                 : $"https://{endpoint}";
             var baseAddress = new Uri(endpointWithScheme);
 
-            // TODO: Avoid creating an HTTP Client for every channel?
-            _httpClient = httpClient ?? new HttpClient { BaseAddress = baseAddress };
-            
             _channelAuthInterceptor = credentials.ToAsyncAuthInterceptor();
 
+            // TODO: Avoid creating an HTTP Client for every channel?
+            _httpClient = httpClient ?? CreateDefaultHttpClient(baseAddress);
+
             // TODO: Use options where appropriate.
+        }
+
+        // Internal for testing.
+        internal static HttpClient CreateDefaultHttpClient(Uri baseAddress)
+        {
+            var handler = new HttpClientHandler();
+            HttpClient client = null;
+            try
+            {
+                if (handler.SupportsRedirectConfiguration)
+                {
+                    handler.AllowAutoRedirect = false;
+                }
+                client = new HttpClient(handler) { BaseAddress = baseAddress };
+                return client;
+            }
+            catch
+            {
+                if (client is not null)
+                {
+                    client.Dispose();
+                }
+                else
+                {
+                    handler.Dispose();
+                }
+                throw;
+            }
         }
 
         public override CallInvoker CreateCallInvoker() => _callInvoker;

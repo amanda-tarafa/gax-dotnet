@@ -6,6 +6,7 @@
  */
 using Grpc.Core;
 using System.Collections.Concurrent;
+using System.Net.Http;
 
 namespace Google.Api.Gax.Grpc.Rest
 {
@@ -13,6 +14,11 @@ namespace Google.Api.Gax.Grpc.Rest
     /// Implementation of <see cref="GrpcAdapter"/> that uses HTTP/1.1 and JSON,
     /// but via a gRPC <see cref="CallInvoker"/>.
     /// </summary>
+    /// <remarks>
+    /// Channels created by this adapter disable automatic HTTP redirects by default. If a custom
+    /// <see cref="HttpClient"/> is used, it should also disable automatic HTTP redirects
+    /// (for example by setting <see cref="HttpClientHandler.AllowAutoRedirect"/> to <c>false</c>).
+    /// </remarks>
     public sealed class RestGrpcAdapter : GrpcAdapter
     {
         // TODO: Is it okay for this to be static? Probably...
