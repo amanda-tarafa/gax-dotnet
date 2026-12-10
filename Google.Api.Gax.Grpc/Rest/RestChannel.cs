@@ -210,10 +210,17 @@ namespace Google.Api.Gax.Grpc.Rest
             try
             {
                 HttpResponseMessage httpResponseMessage = await msgTask.ConfigureAwait(false);
+                if ((int) httpResponseMessage.StatusCode >= 300 && (int) httpResponseMessage.StatusCode < 400)
+                {
+                    httpResponseMessage.Content?.Dispose();
+                    return new ReadHttpResponseMessage(httpResponseMessage, "");
+                }
 
                 try
                 {
-                    string content = await httpResponseMessage.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    string content = httpResponseMessage.Content is null
+                        ? ""
+                        : await httpResponseMessage.Content.ReadAsStringAsync().ConfigureAwait(false);
                     return new ReadHttpResponseMessage(httpResponseMessage, content);
                 }
                 catch (Exception ex)

@@ -8,6 +8,7 @@
 using Google.Protobuf;
 using Google.Protobuf.Reflection;
 using Grpc.Core;
+using Microsoft.Extensions.Logging.Abstractions;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -157,6 +158,28 @@ public class RestChannelRedirectTest
             ChannelCredentials.Insecure,
             GrpcChannelOptions.Empty);
 
+    private static void AssertRedirectErrorHygiene(RpcException ex, int statusCode, string originBBaseUri, string redirectTargetUrl, string redirectBody)
+    {
+        string expectedDetail = $"Unexpected HTTP status code {statusCode}.";
+        Assert.Equal(StatusCode.Unknown, ex.StatusCode);
+        Assert.Equal(expectedDetail, ex.Status.Detail);
+
+        string exceptionText = ex.ToString();
+        Assert.DoesNotContain(originBBaseUri, exceptionText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(redirectTargetUrl, exceptionText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(redirectBody, exceptionText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("test-api-key", exceptionText, StringComparison.Ordinal);
+        Assert.DoesNotContain("test-project", exceptionText, StringComparison.Ordinal);
+        Assert.DoesNotContain("test-encryption-key", exceptionText, StringComparison.Ordinal);
+        Assert.DoesNotContain("test-bearer-token", exceptionText, StringComparison.Ordinal);
+
+        var rpcStatus = ex.GetRpcStatus();
+        Assert.NotNull(rpcStatus);
+        Assert.Equal((int) StatusCode.Unknown, rpcStatus.Code);
+        Assert.Equal(expectedDetail, rpcStatus.Message);
+        Assert.Empty(rpcStatus.Details);
+    }
+
     [Theory]
     [InlineData(301)]
     [InlineData(302)]
@@ -167,9 +190,10 @@ public class RestChannelRedirectTest
     {
         using var originB = new LoopbackHttpServer(_ => new HttpResponseSpec(200, "{}"));
         string targetUrl = $"{originB.BaseUri}redirected/resource?token=query-value";
+        const string redirectBody = "<html><body>Redirecting</body></html>";
         using var originA = new LoopbackHttpServer(_ => new HttpResponseSpec(
             statusCode,
-            "<html><body>Redirecting</body></html>",
+            redirectBody,
             new Dictionary<string, string> { { "Location", targetUrl } }));
 
         var channel = CreateDefaultRestChannel(originA.BaseUri);
@@ -177,8 +201,11 @@ public class RestChannelRedirectTest
             s_unaryGetMethod, host: null, CreateCallOptionsWithHeaders(), new SimpleRequest { Name = "item1" });
 
         var ex = await Assert.ThrowsAsync<RpcException>(() => call.ResponseAsync);
-        Assert.Equal(StatusCode.Unknown, ex.StatusCode);
-        Assert.Equal(StatusCode.Unknown, call.GetStatus().StatusCode);
+        AssertRedirectErrorHygiene(ex, statusCode, originB.BaseUri, targetUrl, redirectBody);
+
+        var status = call.GetStatus();
+        Assert.Equal(StatusCode.Unknown, status.StatusCode);
+        Assert.Equal($"Unexpected HTTP status code {statusCode}.", status.Detail);
 
         var originARequest = Assert.Single(originA.Requests);
         Assert.Equal("GET", originARequest.Method);
@@ -192,17 +219,19 @@ public class RestChannelRedirectTest
     [Fact]
     public async Task UnaryGet_SameOriginRelativeLocation_DoesNotFollowRedirect()
     {
+        const string relativeTarget = "/v1/other-path";
+        const string redirectBody = "<html><body>Relative redirect</body></html>";
         using var originA = new LoopbackHttpServer(_ => new HttpResponseSpec(
             302,
-            "<html><body>Relative redirect</body></html>",
-            new Dictionary<string, string> { { "Location", "/v1/other-path" } }));
+            redirectBody,
+            new Dictionary<string, string> { { "Location", relativeTarget } }));
 
         var channel = CreateDefaultRestChannel(originA.BaseUri);
         var call = channel.CreateCallInvoker().AsyncUnaryCall(
             s_unaryGetMethod, host: null, CreateCallOptionsWithHeaders(), new SimpleRequest { Name = "item1" });
 
         var ex = await Assert.ThrowsAsync<RpcException>(() => call.ResponseAsync);
-        Assert.Equal(StatusCode.Unknown, ex.StatusCode);
+        AssertRedirectErrorHygiene(ex, 302, originA.BaseUri, relativeTarget, redirectBody);
         Assert.Single(originA.Requests);
     }
 
@@ -216,9 +245,10 @@ public class RestChannelRedirectTest
     {
         using var originB = new LoopbackHttpServer(_ => new HttpResponseSpec(200, "{}"));
         string targetUrl = $"{originB.BaseUri}redirected/items";
+        const string redirectBody = "<html><body>Moved permanently</body></html>";
         using var originA = new LoopbackHttpServer(_ => new HttpResponseSpec(
             statusCode,
-            "<html><body>Moved permanently</body></html>",
+            redirectBody,
             new Dictionary<string, string> { { "Location", targetUrl } }));
 
         var channel = CreateDefaultRestChannel(originA.BaseUri);
@@ -226,7 +256,7 @@ public class RestChannelRedirectTest
             s_unaryPostMethod, host: null, CreateCallOptionsWithHeaders(), new SimpleRequest { Name = "post-payload" });
 
         var ex = await Assert.ThrowsAsync<RpcException>(() => call.ResponseAsync);
-        Assert.Equal(StatusCode.Unknown, ex.StatusCode);
+        AssertRedirectErrorHygiene(ex, statusCode, originB.BaseUri, targetUrl, redirectBody);
 
         var originARequest = Assert.Single(originA.Requests);
         Assert.Equal("POST", originARequest.Method);
@@ -244,9 +274,10 @@ public class RestChannelRedirectTest
     {
         using var originB = new LoopbackHttpServer(_ => new HttpResponseSpec(200, "[]"));
         string targetUrl = $"{originB.BaseUri}redirected/stream";
+        const string redirectBody = "<html><body>Stream moved</body></html>";
         using var originA = new LoopbackHttpServer(_ => new HttpResponseSpec(
             statusCode,
-            "<html><body>Stream moved</body></html>",
+            redirectBody,
             new Dictionary<string, string> { { "Location", targetUrl } }));
 
         var channel = CreateDefaultRestChannel(originA.BaseUri);
@@ -254,8 +285,11 @@ public class RestChannelRedirectTest
             s_serverStreamingMethod, host: null, CreateCallOptionsWithHeaders(), new SimpleRequest { Name = "stream-item" });
 
         var ex = await Assert.ThrowsAsync<RpcException>(() => call.ResponseStream.MoveNext(CancellationToken.None));
-        Assert.Equal(StatusCode.Unknown, ex.StatusCode);
-        Assert.Equal(StatusCode.Unknown, call.GetStatus().StatusCode);
+        AssertRedirectErrorHygiene(ex, statusCode, originB.BaseUri, targetUrl, redirectBody);
+
+        var status = call.GetStatus();
+        Assert.Equal(StatusCode.Unknown, status.StatusCode);
+        Assert.Equal($"Unexpected HTTP status code {statusCode}.", status.Detail);
 
         Assert.Single(originA.Requests);
         Assert.Empty(originB.Requests);
@@ -269,16 +303,17 @@ public class RestChannelRedirectTest
     {
         using var originB = new LoopbackHttpServer(_ => new HttpResponseSpec(200, "{}"));
         string targetUrl = $"{originB.BaseUri}upload/redirected";
+        const string redirectBody = "<html><body>Redirect</body></html>";
         using var originA = new LoopbackHttpServer(_ => new HttpResponseSpec(
             statusCode,
-            "<html><body>Redirect</body></html>",
+            redirectBody,
             new Dictionary<string, string> { { "Location", targetUrl } }));
 
         var channel = CreateDefaultRestChannel(originA.BaseUri);
         var client = new ResumableUploadClient<SimpleRequest, SimpleResponse>((RestCallInvoker) channel.CreateCallInvoker(), s_resumableUploadMethod);
 
         var ex = await Assert.ThrowsAsync<RpcException>(() => client.StartAsync(new SimpleRequest { Name = "upload-item" }, CreateCallOptionsWithHeaders()).ResponseAsync);
-        Assert.Equal(StatusCode.Unknown, ex.StatusCode);
+        AssertRedirectErrorHygiene(ex, statusCode, originB.BaseUri, targetUrl, redirectBody);
 
         Assert.Single(originA.Requests);
         Assert.Empty(originB.Requests);
@@ -292,9 +327,10 @@ public class RestChannelRedirectTest
     {
         using var originB = new LoopbackHttpServer(_ => new HttpResponseSpec(200, "{}"));
         string targetUrl = $"{originB.BaseUri}upload/session123";
+        const string redirectBody = "<html><body>Redirect</body></html>";
         using var originA = new LoopbackHttpServer(_ => new HttpResponseSpec(
             statusCode,
-            "<html><body>Redirect</body></html>",
+            redirectBody,
             new Dictionary<string, string> { { "Location", targetUrl } }));
 
         var channel = CreateDefaultRestChannel(originA.BaseUri);
@@ -303,7 +339,7 @@ public class RestChannelRedirectTest
         var request = new ResumableUploadRequest(new Uri($"{originA.BaseUri}upload/session123"), chunk);
 
         var ex = await Assert.ThrowsAsync<RpcException>(() => client.UploadChunkAsync(request, CreateCallOptionsWithHeaders()).ResponseAsync);
-        Assert.Equal(StatusCode.Unknown, ex.StatusCode);
+        AssertRedirectErrorHygiene(ex, statusCode, originB.BaseUri, targetUrl, redirectBody);
 
         var originARequest = Assert.Single(originA.Requests);
         Assert.Equal("chunk-payload", originARequest.Body);
@@ -318,9 +354,10 @@ public class RestChannelRedirectTest
     {
         using var originB = new LoopbackHttpServer(_ => new HttpResponseSpec(200, "{}"));
         string targetUrl = $"{originB.BaseUri}upload/session123";
+        const string redirectBody = "<html><body>Redirect</body></html>";
         using var originA = new LoopbackHttpServer(_ => new HttpResponseSpec(
             statusCode,
-            "<html><body>Redirect</body></html>",
+            redirectBody,
             new Dictionary<string, string> { { "Location", targetUrl } }));
 
         var channel = CreateDefaultRestChannel(originA.BaseUri);
@@ -328,10 +365,158 @@ public class RestChannelRedirectTest
         var request = new ResumableUploadRequest(new Uri($"{originA.BaseUri}upload/session123"));
 
         var ex = await Assert.ThrowsAsync<RpcException>(() => client.QueryOffsetAsync(request, CreateCallOptionsWithHeaders()).ResponseAsync);
-        Assert.Equal(StatusCode.Unknown, ex.StatusCode);
+        AssertRedirectErrorHygiene(ex, statusCode, originB.BaseUri, targetUrl, redirectBody);
 
         Assert.Single(originA.Requests);
         Assert.Empty(originB.Requests);
+    }
+
+    [Theory]
+    [InlineData(300)]
+    [InlineData(301)]
+    [InlineData(302)]
+    [InlineData(303)]
+    [InlineData(304)]
+    [InlineData(307)]
+    [InlineData(308)]
+    public void CreateRpcStatus_RedirectShortCircuitsBeforeJsonParsing(int statusCode)
+    {
+        const string jsonErrorBody = "{\"error\":{\"code\":503,\"status\":\"UNAVAILABLE\",\"message\":\"retry me\"}}";
+
+        var status = ReadHttpResponseMessage.CreateRpcStatus((HttpStatusCode) statusCode, jsonErrorBody);
+
+        Assert.Equal((int) StatusCode.Unknown, status.Code);
+        Assert.Equal($"Unexpected HTTP status code {statusCode}.", status.Message);
+        Assert.Empty(status.Details);
+    }
+
+    [Fact]
+    public async Task UnaryGet_RedirectWithJsonErrorBody_ReturnsUnknownWithoutJsonStatusMessage()
+    {
+        const string jsonErrorBody = "{\"error\":{\"code\":503,\"status\":\"UNAVAILABLE\",\"message\":\"retry me\"}}";
+        using var originB = new LoopbackHttpServer(_ => new HttpResponseSpec(200, "{}"));
+        string targetUrl = $"{originB.BaseUri}redirected";
+        using var originA = new LoopbackHttpServer(_ => new HttpResponseSpec(
+            302,
+            jsonErrorBody,
+            new Dictionary<string, string>
+            {
+                { "Location", targetUrl },
+                { "Content-Type", "application/json" }
+            }));
+
+        var channel = CreateDefaultRestChannel(originA.BaseUri);
+        var call = channel.CreateCallInvoker().AsyncUnaryCall(s_unaryGetMethod, host: null, default, new SimpleRequest { Name = "item1" });
+
+        var ex = await Assert.ThrowsAsync<RpcException>(() => call.ResponseAsync);
+        AssertRedirectErrorHygiene(ex, 302, originB.BaseUri, targetUrl, jsonErrorBody);
+        Assert.DoesNotContain("retry me", ex.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(originB.Requests);
+    }
+
+    [Fact]
+    public async Task ApiCall_WithRetryOnUnavailable_RedirectWithUnavailableJson_DoesNotRetry()
+    {
+        const string jsonErrorBody = "{\"error\":{\"code\":503,\"status\":\"UNAVAILABLE\",\"message\":\"retry me\"}}";
+        using var originB = new LoopbackHttpServer(_ => new HttpResponseSpec(200, "{\"name\":\"ok\"}"));
+        string targetUrl = $"{originB.BaseUri}redirected";
+        using var originA = new LoopbackHttpServer(_ => new HttpResponseSpec(
+            302,
+            jsonErrorBody,
+            new Dictionary<string, string>
+            {
+                { "Location", targetUrl },
+                { "Content-Type", "application/json" }
+            }));
+
+        var channel = CreateDefaultRestChannel(originA.BaseUri);
+        var callInvoker = channel.CreateCallInvoker();
+        var retrySettings = new RetrySettings(
+            maxAttempts: 3,
+            initialBackoff: TimeSpan.FromMilliseconds(1),
+            maxBackoff: TimeSpan.FromMilliseconds(5),
+            backoffMultiplier: 1.0,
+            retryFilter: RetrySettings.FilterForStatusCodes(StatusCode.Unavailable),
+            backoffJitter: RetrySettings.NoJitter);
+        var baseSettings = CallSettings.FromRetry(retrySettings);
+        var apiCall = ApiCall.Create(
+            s_unaryGetMethod.Name,
+            (SimpleRequest req, CallOptions opts) => callInvoker.AsyncUnaryCall(s_unaryGetMethod, host: null, opts, req),
+            (SimpleRequest req, CallOptions opts) => callInvoker.BlockingUnaryCall(s_unaryGetMethod, host: null, opts, req),
+            baseSettings,
+            SystemClock.Instance)
+            .WithRetry(SystemClock.Instance, SystemScheduler.Instance, NullLogger.Instance);
+
+        var ex = await Assert.ThrowsAsync<RpcException>(() => apiCall.Async(new SimpleRequest { Name = "item1" }, null));
+
+        AssertRedirectErrorHygiene(ex, 302, originB.BaseUri, targetUrl, jsonErrorBody);
+        Assert.DoesNotContain("retry me", ex.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Single(originA.Requests);
+        Assert.Empty(originB.Requests);
+    }
+
+    [Fact]
+    public async Task ReadResponseAsync_RedirectWithNullContent_ThrowsRpcExceptionNotNullReference()
+    {
+        using var handler = new StaticResponseHandler(HttpStatusCode.Found, () => null);
+        using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("https://example.test/") };
+        var serviceCollection = RestServiceCollection.Create(s_apiMetadata);
+        var channel = new RestChannel(serviceCollection, "https://example.test", ChannelCredentials.Insecure, GrpcChannelOptions.Empty, httpClient);
+
+        var call = channel.CreateCallInvoker().AsyncUnaryCall(s_unaryGetMethod, host: null, default, new SimpleRequest { Name = "item1" });
+        var ex = await Assert.ThrowsAsync<RpcException>(() => call.ResponseAsync);
+
+        Assert.Equal(StatusCode.Unknown, ex.StatusCode);
+        Assert.Equal("Unexpected HTTP status code 302.", ex.Status.Detail);
+        Assert.Equal(StatusCode.Unknown, call.GetStatus().StatusCode);
+    }
+
+    [Fact]
+    public async Task ReadResponseAsync_NonRedirectWithNullContent_ThrowsRpcExceptionNotNullReference()
+    {
+        using var handler = new StaticResponseHandler(HttpStatusCode.ServiceUnavailable, () => null);
+        using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("https://example.test/") };
+        var serviceCollection = RestServiceCollection.Create(s_apiMetadata);
+        var channel = new RestChannel(serviceCollection, "https://example.test", ChannelCredentials.Insecure, GrpcChannelOptions.Empty, httpClient);
+
+        var call = channel.CreateCallInvoker().AsyncUnaryCall(s_unaryGetMethod, host: null, default, new SimpleRequest { Name = "item1" });
+        var ex = await Assert.ThrowsAsync<RpcException>(() => call.ResponseAsync);
+
+        Assert.Equal(StatusCode.Unavailable, ex.StatusCode);
+        Assert.Equal(StatusCode.Unavailable, call.GetStatus().StatusCode);
+    }
+
+    [Fact]
+    public async Task ServerStreaming_RedirectWithNullContent_ThrowsRpcExceptionNotNullReference()
+    {
+        using var handler = new StaticResponseHandler(HttpStatusCode.Found, () => null);
+        using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("https://example.test/") };
+        var serviceCollection = RestServiceCollection.Create(s_apiMetadata);
+        var channel = new RestChannel(serviceCollection, "https://example.test", ChannelCredentials.Insecure, GrpcChannelOptions.Empty, httpClient);
+
+        using var call = channel.CreateCallInvoker().AsyncServerStreamingCall(s_serverStreamingMethod, host: null, default, new SimpleRequest { Name = "item1" });
+        var ex = await Assert.ThrowsAsync<RpcException>(() => call.ResponseStream.MoveNext(CancellationToken.None));
+
+        Assert.Equal(StatusCode.Unknown, ex.StatusCode);
+        Assert.Equal("Unexpected HTTP status code 302.", ex.Status.Detail);
+    }
+
+    [Fact]
+    public async Task ServerStreaming_RedirectWithUnreadableContent_ShortCircuitsWithoutReadingBody()
+    {
+        var content = new UnreadableHttpContent();
+        using var handler = new StaticResponseHandler(HttpStatusCode.Found, () => content);
+        using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("https://example.test/") };
+        var serviceCollection = RestServiceCollection.Create(s_apiMetadata);
+        var channel = new RestChannel(serviceCollection, "https://example.test", ChannelCredentials.Insecure, GrpcChannelOptions.Empty, httpClient);
+
+        using var call = channel.CreateCallInvoker().AsyncServerStreamingCall(s_serverStreamingMethod, host: null, default, new SimpleRequest { Name = "item1" });
+        var ex = await Assert.ThrowsAsync<RpcException>(() => call.ResponseStream.MoveNext(CancellationToken.None));
+
+        Assert.Equal(StatusCode.Unknown, ex.StatusCode);
+        Assert.Equal("Unexpected HTTP status code 302.", ex.Status.Detail);
+        Assert.Equal(StatusCode.Unknown, call.GetStatus().StatusCode);
+        Assert.True(content.IsDisposed);
     }
 
     [Fact]
@@ -375,6 +560,41 @@ public class RestChannelRedirectTest
 
         Assert.Equal("custom-ok", response.Name);
         Assert.Single(originA.Requests);
+    }
+
+    private sealed class StaticResponseHandler : HttpMessageHandler
+    {
+        private readonly HttpStatusCode _statusCode;
+        private readonly Func<HttpContent> _contentFactory;
+
+        public StaticResponseHandler(HttpStatusCode statusCode, Func<HttpContent> contentFactory) =>
+            (_statusCode, _contentFactory) = (statusCode, contentFactory);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(_statusCode) { Content = _contentFactory() });
+    }
+
+    private sealed class UnreadableHttpContent : HttpContent
+    {
+        public bool IsDisposed { get; private set; }
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext context) =>
+            throw new IOException("simulated read failure");
+
+        protected override Task<Stream> CreateContentReadStreamAsync() =>
+            throw new IOException("simulated read failure");
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            IsDisposed = true;
+            base.Dispose(disposing);
+        }
     }
 
     private sealed class RecordedHttpRequest

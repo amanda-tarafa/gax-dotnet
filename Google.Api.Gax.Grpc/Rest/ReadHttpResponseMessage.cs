@@ -107,6 +107,14 @@ namespace Google.Api.Gax.Grpc.Rest
             {
                 return new Rpc.Status { Code = (int) grpcStatusCode };
             }
+            if ((int) statusCode >= 300 && (int) statusCode < 400)
+            {
+                return new Rpc.Status
+                {
+                    Code = (int) grpcStatusCode,
+                    Message = $"Unexpected HTTP status code {(int) statusCode}."
+                };
+            }
             try
             {
                 // Error response messages for streaming APIs are embedded within arrays.
