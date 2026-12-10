@@ -48,7 +48,11 @@ namespace Google.Api.Gax
         /// <returns>Execution platform information.</returns>
         public static Platform Instance() => InstanceAsync().Result;
 
-        private static async Task<string> LoadMetadataAsync()
+        private static Task<string> LoadMetadataAsync() =>
+            LoadMetadataAsync($"http://{GetEffectiveMetadataHost()}/computeMetadata/v1/?recursive=true");
+
+        // Internal for testing.
+        internal static async Task<string> LoadMetadataAsync(string metadataUrl)
         {
             const string metadataFlavorKey = "Metadata-Flavor";
             const string metadataFlavorValue = "Google";
@@ -58,46 +62,55 @@ namespace Google.Api.Gax
             // a retry is fast.
             TimeSpan timeout = TimeSpan.FromMilliseconds(500);
 
-            var metadataUrl = $"http://{GetEffectiveMetadataHost()}/computeMetadata/v1/?recursive=true";
             // Using the built-in HttpClient, as we want bare bones functionality - we'll control retries.
             // Use the same one across all attempts, which may contribute to speedier retries.
             using (var handler = new HttpClientHandler())
-            using (var httpClient = new HttpClient(handler, disposeHandler: false))
             {
-                for (int i = 0; i < metadataServerPingAttempts; i++)
+                if (handler.SupportsRedirectConfiguration)
                 {
-                    try
+                    handler.AllowAutoRedirect = false;
+                }
+                using (var httpClient = new HttpClient(handler, disposeHandler: false))
+                {
+                    for (int i = 0; i < metadataServerPingAttempts; i++)
                     {
-                        using (var cts = new CancellationTokenSource(timeout))
-                        using (var httpRequest = new HttpRequestMessage(HttpMethod.Get, metadataUrl))
+                        try
                         {
-                            httpRequest.Headers.Add(metadataFlavorKey, metadataFlavorValue); // Required for any query.
-                            using (var response = await httpClient.SendAsync(httpRequest, cts.Token).ConfigureAwait(false))
+                            using (var cts = new CancellationTokenSource(timeout))
+                            using (var httpRequest = new HttpRequestMessage(HttpMethod.Get, metadataUrl))
                             {
-                                if (response.StatusCode == HttpStatusCode.OK
-                                    && response.Headers.TryGetValues(metadataFlavorKey, out var metadataValues)
-                                    && metadataValues.Contains(metadataFlavorValue)
-                                    && response.Content.Headers.ContentLength < maxContentLength)
+                                httpRequest.Headers.Add(metadataFlavorKey, metadataFlavorValue); // Required for any query.
+                                using (var response = await httpClient.SendAsync(httpRequest, cts.Token).ConfigureAwait(false))
                                 {
-                                    // Valid response from metadata server.
-                                    return await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                                    if ((int) response.StatusCode >= 300 && (int) response.StatusCode < 400)
+                                    {
+                                        return null;
+                                    }
+                                    if (response.StatusCode == HttpStatusCode.OK
+                                        && response.Headers.TryGetValues(metadataFlavorKey, out var metadataValues)
+                                        && metadataValues.Contains(metadataFlavorValue)
+                                        && response.Content.Headers.ContentLength < maxContentLength)
+                                    {
+                                        // Valid response from metadata server.
+                                        return await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                                    }
                                 }
                             }
                         }
+                        catch
+                        {
+                            // No-op; we'll retry.
+                            // Possible exceptions, in all cases there's nothing we can do except
+                            // assume we're not running on GCE, and hence return null after retrying.
+                            // OperationCanceledException: on timeout
+                            // HttpRequestException: On general request failure
+                            // WebException: DNS problem on Mono
+                            // TODO: Decide what to do here.
+                        }
                     }
-                    catch
-                    {
-                        // No-op; we'll retry.
-                        // Possible exceptions, in all cases there's nothing we can do except
-                        // assume we're not running on GCE, and hence return null after retrying.
-                        // OperationCanceledException: on timeout
-                        // HttpRequestException: On general request failure
-                        // WebException: DNS problem on Mono
-                        // TODO: Decide what to do here.
-                    }
+                    // Multiple attempts failed.
+                    return null;
                 }
-                // Multiple attempts failed.
-                return null;
             }
         }
 
