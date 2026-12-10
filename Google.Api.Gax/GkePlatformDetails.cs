@@ -119,6 +119,39 @@ namespace Google.Api.Gax
                 };
             }
 
+            string namespaceJson = null;
+            string podJson = null;
+            // TODO: Consider retrying.
+            using (var handler = CreateKubernetesHttpClientHandler(kubernetesCaCert))
+            using (var client = new HttpClient(handler, disposeHandler: false))
+            {
+                client.Timeout = TimeSpan.FromSeconds(1);
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", kubernetesToken);
+                var urlNamespace = $"{baseUrl}/namespaces/{kubernetesNamespace}";
+                var urlPod = $"{baseUrl}/namespaces/{kubernetesNamespace}/pods/{podName}";
+                try
+                {
+                    namespaceJson = await client.GetStringAsync(urlNamespace).ConfigureAwait(false);
+                    podJson = await client.GetStringAsync(urlPod).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Ignore all errors
+                }
+            }
+            return new KubernetesData
+            {
+                PodName = podName,
+                NamespaceName = kubernetesNamespace,
+                NamespaceJson = namespaceJson,
+                PodJson = podJson,
+                MountInfo = mountInfo
+            };
+        }
+
+        // Internal for testing.
+        internal static HttpClientHandler CreateKubernetesHttpClientHandler(X509Certificate2 kubernetesCaCert)
+        {
             Func<HttpRequestMessage, X509Certificate2, X509Chain, SslPolicyErrors, bool> serverCertificateCustomValidationCallback =
                 (msg, cert, chain, errs) =>
                 {
@@ -131,11 +164,13 @@ namespace Google.Api.Gax
                     // Check that cert is trusted, and that the root ca is the kubernetes-provided ca
                     return chain.Build(cert) && chain.ChainElements[chain.ChainElements.Count - 1].Certificate.Thumbprint == kubernetesCaCert.Thumbprint;
                 };
-            string namespaceJson = null;
-            string podJson = null;
-            // TODO: Consider retrying.
-            using (var handler = new HttpClientHandler())
+            var handler = new HttpClientHandler();
+            try
             {
+                if (handler.SupportsRedirectConfiguration)
+                {
+                    handler.AllowAutoRedirect = false;
+                }
 #if NETSTANDARD2_0_OR_GREATER
                 handler.ServerCertificateCustomValidationCallback = serverCertificateCustomValidationCallback;
 #elif NET462
@@ -152,31 +187,13 @@ namespace Google.Api.Gax
 #else
 #error Unsupported platform
 #endif
-                using (var client = new HttpClient(handler, disposeHandler: false))
-                {
-                    client.Timeout = TimeSpan.FromSeconds(1);
-                    client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", kubernetesToken);
-                    var urlNamespace = $"{baseUrl}/namespaces/{kubernetesNamespace}";
-                    var urlPod = $"{baseUrl}/namespaces/{kubernetesNamespace}/pods/{podName}";
-                    try
-                    {
-                        namespaceJson = await client.GetStringAsync(urlNamespace).ConfigureAwait(false);
-                        podJson = await client.GetStringAsync(urlPod).ConfigureAwait(false);
-                    }
-                    catch
-                    {
-                        // Ignore all errors
-                    }
-                }
+                return handler;
             }
-            return new KubernetesData
+            catch
             {
-                PodName = podName,
-                NamespaceName = kubernetesNamespace,
-                NamespaceJson = namespaceJson,
-                PodJson = podJson,
-                MountInfo = mountInfo
-            };
+                handler.Dispose();
+                throw;
+            }
         }
 
         /// <summary>
