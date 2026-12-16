@@ -659,6 +659,156 @@ public class RestChannelTest
         Assert.Empty(handler.Requests);
     }
 
+    [Theory]
+    [InlineData("https://origin-b.example/upload?upload_id=private123")]
+    [InlineData("http://origin-a.example/upload?upload_id=private123")]
+    [InlineData("ftp://origin-a.example/upload?upload_id=private123")]
+    [InlineData("https://user:pass@origin-a.example/upload?upload_id=private123")]
+    public async Task SendAsync_InvalidOrCrossOriginRequestUri_ThrowsRedactedWithoutAuthOrHttp(string requestUriString)
+    {
+        int authCalls = 0;
+        var credentials = ChannelCredentials.Create(
+            ChannelCredentials.SecureSsl,
+            CallCredentials.FromInterceptor((_, metadata) =>
+            {
+                authCalls++;
+                metadata.Add("authorization", "Bearer interceptor-token");
+                return Task.CompletedTask;
+            }));
+
+        var serviceCollection = RestServiceCollection.Create(s_apiMetadata);
+        using var handler = new RecordingHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        using var httpClient = new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri("https://origin-a.example/") };
+
+        var channel = new RestChannel(serviceCollection, "origin-a.example", credentials, GrpcChannelOptions.Empty, httpClient);
+        var client = new ResumableUploadClient<SimpleRequest, SimpleResponse>((RestCallInvoker) channel.CreateCallInvoker(), s_resumableUploadMethod);
+        var uploadRequest = new ResumableUploadRequest(new Uri(requestUriString, UriKind.Absolute));
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.QueryOffsetAsync(uploadRequest, CreateCallOptionsWithHeaders()).ResponseAsync);
+
+        string text = ex.ToString();
+        Assert.DoesNotContain("user:pass", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("private123", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("/upload", text, StringComparison.Ordinal);
+        Assert.Equal(0, authCalls);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task SendAsync_PostConstructionHttpClientBaseAddressMutation_UsesImmutableChannelBaseAddress()
+    {
+        string capturedServiceUrl = null;
+        var credentials = ChannelCredentials.Create(
+            ChannelCredentials.SecureSsl,
+            CallCredentials.FromInterceptor((context, metadata) =>
+            {
+                capturedServiceUrl = context.ServiceUrl;
+                metadata.Add("authorization", "Bearer interceptor-token");
+                return Task.CompletedTask;
+            }));
+
+        var serviceCollection = RestServiceCollection.Create(s_apiMetadata);
+        using var handler = new RecordingHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("{\"name\":\"ok\"}", Encoding.UTF8, "application/json")
+        });
+        using var httpClient = new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri("https://origin-a.example/") };
+
+        var channel = new RestChannel(serviceCollection, "origin-a.example", credentials, GrpcChannelOptions.Empty, httpClient);
+        httpClient.BaseAddress = new Uri("https://origin-b.example/");
+
+        var response = await channel.CreateCallInvoker().AsyncUnaryCall(
+            s_unaryGetMethod, host: null, default, new SimpleRequest { Name = "item1" }).ResponseAsync;
+
+        Assert.Equal("ok", response.Name);
+        Assert.Equal("https://origin-a.example", capturedServiceUrl);
+        var recorded = Assert.Single(handler.Requests);
+        Assert.Equal(new Uri("https://origin-a.example/v1/item1"), recorded.RequestUri);
+    }
+
+    [Fact]
+    public async Task SendAsync_LoopbackAlias_AllowedForPlaintextHttpAndRejectedForHttps()
+    {
+        using var httpScope = CreateChannelScope(_ =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"name\":\"ok\"}", Encoding.UTF8, "application/json")
+            };
+            response.Headers.TryAddWithoutValidation(ResumableUploadClient.SizeReceivedHeaderName, "0");
+            response.Headers.TryAddWithoutValidation(ResumableUploadClient.StatusHeaderName, ResumableUploadClient.ActiveStatusValue);
+            return response;
+        }, "http://localhost:8080/");
+
+        var httpClient = new ResumableUploadClient<SimpleRequest, SimpleResponse>(
+            (RestCallInvoker) httpScope.Channel.CreateCallInvoker(), s_resumableUploadMethod);
+        var uploadResponse = await httpClient.QueryOffsetAsync(
+            new ResumableUploadRequest(new Uri("http://127.0.0.1:8080/upload"))).ResponseAsync;
+        Assert.Equal(0, uploadResponse.CommittedOffset);
+        var recorded = Assert.Single(httpScope.Handler.Requests);
+        Assert.Equal(new Uri("http://127.0.0.1:8080/upload"), recorded.RequestUri);
+
+        var serviceCollection = RestServiceCollection.Create(s_apiMetadata);
+        using var httpsHandler = new RecordingHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        using var httpsHttpClient = new HttpClient(httpsHandler, disposeHandler: false) { BaseAddress = new Uri("https://localhost:8443/") };
+        var httpsChannel = new RestChannel(serviceCollection, "https://localhost:8443", ChannelCredentials.SecureSsl, GrpcChannelOptions.Empty, httpsHttpClient);
+        var httpsClient = new ResumableUploadClient<SimpleRequest, SimpleResponse>(
+            (RestCallInvoker) httpsChannel.CreateCallInvoker(), s_resumableUploadMethod);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            httpsClient.QueryOffsetAsync(new ResumableUploadRequest(new Uri("https://127.0.0.1:8443/upload"))).ResponseAsync);
+        Assert.Empty(httpsHandler.Requests);
+    }
+
+    [Fact]
+    public async Task ApiCall_WithRetry_CrossOriginRequestUri_DoesNotRetry()
+    {
+        var serviceCollection = RestServiceCollection.Create(s_apiMetadata);
+        using var handler = new RecordingHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        using var httpClient = new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri("https://origin-a.example/") };
+
+        var channel = new RestChannel(serviceCollection, "origin-a.example", ChannelCredentials.SecureSsl, GrpcChannelOptions.Empty, httpClient);
+        var callInvoker = channel.CreateCallInvoker();
+        var startedMethod = new Method<ResumableUploadRequest, SimpleResponse>(
+            MethodType.Unary,
+            ResumableUploadServiceFullName,
+            "UploadMedia#started",
+            Marshallers.Create<ResumableUploadRequest>(_ => Array.Empty<byte>(), _ => throw new NotSupportedException()),
+            s_responseMarshaller);
+
+        var retrySettings = new RetrySettings(
+            maxAttempts: 3,
+            initialBackoff: TimeSpan.FromMilliseconds(1),
+            maxBackoff: TimeSpan.FromMilliseconds(5),
+            backoffMultiplier: 1.0,
+            retryFilter: RetrySettings.FilterForStatusCodes(StatusCode.Unknown, StatusCode.Unavailable),
+            backoffJitter: RetrySettings.NoJitter);
+        int delegateAttempts = 0;
+        var apiCall = ApiCall.Create(
+            startedMethod.Name,
+            (ResumableUploadRequest req, CallOptions opts) =>
+            {
+                delegateAttempts++;
+                return callInvoker.AsyncUnaryCall(startedMethod, host: null, opts, req);
+            },
+            (ResumableUploadRequest req, CallOptions opts) =>
+            {
+                delegateAttempts++;
+                return callInvoker.BlockingUnaryCall(startedMethod, host: null, opts, req);
+            },
+            CallSettings.FromRetry(retrySettings),
+            SystemClock.Instance)
+            .WithRetry(SystemClock.Instance, SystemScheduler.Instance, NullLogger.Instance);
+
+        var request = new ResumableUploadRequest(new Uri("https://origin-b.example/upload?upload_id=private123"));
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => apiCall.Async(request, null));
+
+        Assert.DoesNotContain("private123", ex.ToString(), StringComparison.Ordinal);
+        Assert.Equal(1, delegateAttempts);
+        Assert.Empty(handler.Requests);
+    }
+
     private sealed class RestChannelScope : IDisposable
     {
         public RecordingHttpMessageHandler Handler { get; }

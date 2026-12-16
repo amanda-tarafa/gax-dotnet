@@ -44,6 +44,7 @@ namespace Google.Api.Gax.Grpc.Rest
         private readonly CallInvoker _callInvoker;
 
         internal Uri BaseAddress { get; }
+        internal bool IsSecure { get; }
 
         internal RestChannel(
             RestServiceCollection serviceCollection, string endpoint, ChannelCredentials credentials,
@@ -58,6 +59,7 @@ namespace Google.Api.Gax.Grpc.Rest
 
             // Reuse a single CallInvoker however many times CreateCallInvoker is called.
             _callInvoker = new RestCallInvoker(this);
+            IsSecure = restCredentials.IsSecure;
             _channelAuthInterceptor = restCredentials.AuthInterceptor;
 
             if (httpClient is not null)
@@ -277,6 +279,9 @@ namespace Google.Api.Gax.Grpc.Rest
         {
             // Ideally, add the header in the client builder instead of in the ServiceSettingsBase...
             var httpRequest = restMethod.CreateRequest((IMessage)request);
+            Uri effectiveUri = RestUriValidation.ResolveAndValidateRequestUri(httpRequest.RequestUri, BaseAddress, IsSecure);
+            httpRequest.RequestUri = effectiveUri;
+
             foreach (var headerKeyValue in (options.Headers ?? Enumerable.Empty<Metadata.Entry>())
                 .Where(mh => !mh.IsBinary)
                 .Where(mh => mh.Key != VersionHeaderBuilder.HeaderName))
@@ -286,7 +291,7 @@ namespace Google.Api.Gax.Grpc.Rest
 
             httpRequest.Headers.Add(VersionHeaderBuilder.HeaderName, RestVersion);
 
-            await AddAuthHeadersAsync(httpRequest, restMethod, cancellationToken).ConfigureAwait(false);
+            await AddAuthHeadersAsync(httpRequest, effectiveUri, restMethod, cancellationToken).ConfigureAwait(false);
             return await _httpClient.SendAsync(httpRequest, httpCompletionOption, cancellationToken).ConfigureAwait(false);
         }
 
@@ -325,15 +330,14 @@ namespace Google.Api.Gax.Grpc.Rest
             }
         }
 
-        private async Task AddAuthHeadersAsync(HttpRequestMessage request, RestMethod restMethod, CancellationToken combinedCancellationToken)
+        private async Task AddAuthHeadersAsync(HttpRequestMessage request, Uri effectiveUri, RestMethod restMethod, CancellationToken combinedCancellationToken)
         {
             if (_channelAuthInterceptor is null)
             {
                 return;
             }
 
-            Uri hostUri = request.RequestUri.IsAbsoluteUri ? request.RequestUri : BaseAddress;
-            string schemeAndAuthority = UriUtilities.FormatOrigin(hostUri);
+            string schemeAndAuthority = UriUtilities.FormatOrigin(effectiveUri);
 
             var metadata = new Metadata();
             var context = new AuthInterceptorContext(schemeAndAuthority, restMethod.FullName);
