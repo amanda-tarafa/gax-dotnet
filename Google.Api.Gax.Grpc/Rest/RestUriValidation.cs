@@ -95,6 +95,18 @@ namespace Google.Api.Gax.Grpc.Rest
             return effectiveUri;
         }
 
+        internal static Uri ParseStartUploadUri(string rawUploadUrl, Uri channelBaseAddress = null, bool channelIsSecure = false)
+        {
+            if (string.IsNullOrEmpty(rawUploadUrl) ||
+                !Uri.TryCreate(rawUploadUrl, UriKind.Absolute, out Uri uploadUri))
+            {
+                throw new InvalidOperationException("The upload session response did not contain a valid upload URI.");
+            }
+
+            ValidateChannelTargetUri(uploadUri, channelBaseAddress, channelIsSecure, isArgument: false);
+            return uploadUri;
+        }
+
         private static Exception CreateTargetException(string message, bool isArgument, string paramName) =>
             isArgument ? new ArgumentException(message, paramName) : new InvalidOperationException(message);
     }

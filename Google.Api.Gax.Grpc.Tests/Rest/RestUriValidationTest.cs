@@ -135,4 +135,72 @@ public class RestUriValidationTest
         Assert.DoesNotContain("user:pass", text, StringComparison.Ordinal);
         Assert.DoesNotContain("private123", text, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void ParseStartUploadUri_ValidUris_ReturnsUploadUri()
+    {
+        var httpsUri = RestUriValidation.ParseStartUploadUri(
+            "https://origin-a.example/upload?upload_id=private123",
+            new Uri("https://origin-a.example/"),
+            channelIsSecure: true);
+        Assert.Equal(new Uri("https://origin-a.example/upload?upload_id=private123"), httpsUri);
+
+        var httpLoopback = RestUriValidation.ParseStartUploadUri(
+            "http://127.0.0.1:8080/upload?id=session-1",
+            new Uri("http://localhost:8080/"),
+            channelIsSecure: false);
+        Assert.Equal(new Uri("http://127.0.0.1:8080/upload?id=session-1"), httpLoopback);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("/upload/session")]
+    [InlineData("//origin-b.example/upload")]
+    [InlineData("ftp://origin-a.example/upload")]
+    [InlineData("https://user:pass@origin-a.example/upload?id=session-1")]
+    [InlineData("http://origin-a.example/upload?upload_id=private123")]
+    public void ParseStartUploadUri_InvalidOrHttpOnHttps_ThrowsRedactedInvalidOperationException(string rawUploadUrl)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            RestUriValidation.ParseStartUploadUri(rawUploadUrl, new Uri("https://origin-a.example/"), channelIsSecure: true));
+        string text = ex.ToString();
+        Assert.DoesNotContain("user:pass", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("session-1", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("private123", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("/upload", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ParseStartUploadUri_NullBaseAddressWithSecureChannel_EnforcesHttps()
+    {
+        var httpsUri = RestUriValidation.ParseStartUploadUri(
+            "https://origin-a.example/upload?upload_id=private123",
+            channelBaseAddress: null,
+            channelIsSecure: true);
+        Assert.Equal(new Uri("https://origin-a.example/upload?upload_id=private123"), httpsUri);
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            RestUriValidation.ParseStartUploadUri(
+                "http://origin-a.example/upload?upload_id=private123",
+                channelBaseAddress: null,
+                channelIsSecure: true));
+        Assert.DoesNotContain("private123", ex.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("/upload", ex.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ParseStartUploadUri_CrossOrigin_ThrowsRedactedOriginMessage()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            RestUriValidation.ParseStartUploadUri(
+                "https://origin-b.example/upload?upload_id=private123",
+                new Uri("https://origin-a.example/"),
+                channelIsSecure: true));
+
+        Assert.Contains("https://origin-b.example", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("https://origin-a.example", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("private123", ex.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("/upload", ex.ToString(), StringComparison.Ordinal);
+    }
 }

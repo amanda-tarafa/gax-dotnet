@@ -76,7 +76,9 @@ internal static class ApiResumableUploadCall
             queryOffsetCall,
             finalizeCall,
             resumableUploadSettings,
-            clock);
+            clock,
+            restCallInvoker.BaseAddress,
+            restCallInvoker.IsSecure);
     }
 }
 
@@ -128,6 +130,16 @@ public sealed class ApiResumableUploadCall<TRequest, TResponse>
     internal IClock Clock { get; }
 
     /// <summary>
+    /// Gets the channel base address associated with this call, if created from a <see cref="RestCallInvoker"/>.
+    /// </summary>
+    internal Uri ChannelBaseAddress { get; }
+
+    /// <summary>
+    /// Gets whether the underlying channel requires TLS, if created from a <see cref="RestCallInvoker"/>.
+    /// </summary>
+    internal bool IsSecureChannel { get; }
+
+    /// <summary>
     /// Constructs a new <see cref="ApiResumableUploadCall{TRequest, TResponse}"/> with the specified parameters.
     /// </summary>
     internal ApiResumableUploadCall(
@@ -137,7 +149,9 @@ public sealed class ApiResumableUploadCall<TRequest, TResponse>
         ApiCall<ResumableUploadRequest, UploadChunkResponse<TResponse>> queryOffsetCall,
         ApiCall<ResumableUploadRequest, UploadChunkResponse<TResponse>> finalizeCall,
         ResumableUploadSettings resumableUploadSettings,
-        IClock clock)
+        IClock clock,
+        Uri channelBaseAddress = null,
+        bool isSecureChannel = false)
     {
         StartCall = GaxPreconditions.CheckNotNull(startCall, nameof(startCall));
         UploadChunkCall = GaxPreconditions.CheckNotNull(uploadChunkCall, nameof(uploadChunkCall));
@@ -146,7 +160,12 @@ public sealed class ApiResumableUploadCall<TRequest, TResponse>
         FinalizeCall = GaxPreconditions.CheckNotNull(finalizeCall, nameof(finalizeCall));
         ResumableUploadSettings = GaxPreconditions.CheckNotNull(resumableUploadSettings, nameof(resumableUploadSettings));
         Clock = GaxPreconditions.CheckNotNull(clock, nameof(clock));
+        ChannelBaseAddress = channelBaseAddress;
+        IsSecureChannel = isSecureChannel;
     }
+
+    internal void ValidateUploadUri(Uri uploadUri, bool isArgument, string paramName = null) =>
+        RestUriValidation.ValidateChannelTargetUri(uploadUri, ChannelBaseAddress, IsSecureChannel, isArgument, paramName);
 
     /// <summary>
     /// Creates a new <see cref="ResumableUploadSession{TRequest, TResponse}"/> managed by this call wrapper.
@@ -186,89 +205,74 @@ public sealed class ApiResumableUploadCall<TRequest, TResponse>
     internal Task<UploadChunkResponse<TResponse>> FinalizeAsync(ResumableUploadRequest request, Expiration expiration = null) =>
         FinalizeCall.Async(request, CallSettings.FromExpiration(expiration));
 
-    internal ApiResumableUploadCall<TRequest, TResponse> WithMergedBaseCallSettings(CallSettings settings) =>
+    private ApiResumableUploadCall<TRequest, TResponse> With(
+        ApiCall<TRequest, StartUploadResponse> startCall = null,
+        ApiCall<ResumableUploadRequest, UploadChunkResponse<TResponse>> uploadChunkCall = null,
+        ApiCall<ResumableUploadRequest, UploadChunkResponse<TResponse>> uploadFinalizeCall = null,
+        ApiCall<ResumableUploadRequest, UploadChunkResponse<TResponse>> queryOffsetCall = null,
+        ApiCall<ResumableUploadRequest, UploadChunkResponse<TResponse>> finalizeCall = null,
+        IClock clock = null) =>
         new ApiResumableUploadCall<TRequest, TResponse>(
-            StartCall.WithMergedBaseCallSettings(settings),
-            UploadChunkCall,
-            UploadFinalizeCall,
-            QueryOffsetCall,
-            FinalizeCall,
+            startCall ?? StartCall,
+            uploadChunkCall ?? UploadChunkCall,
+            uploadFinalizeCall ?? UploadFinalizeCall,
+            queryOffsetCall ?? QueryOffsetCall,
+            finalizeCall ?? FinalizeCall,
             ResumableUploadSettings,
-            Clock);
+            clock ?? Clock,
+            ChannelBaseAddress,
+            IsSecureChannel);
+
+    internal ApiResumableUploadCall<TRequest, TResponse> WithMergedBaseCallSettings(CallSettings settings) =>
+        With(startCall: StartCall.WithMergedBaseCallSettings(settings));
 
     /// <summary>
     /// Constructs a new <see cref="ApiResumableUploadCall{TRequest, TResponse}"/> that applies an overlay to the underlying <see cref="CallSettings"/> of the <see cref="StartCall"/>.
     /// </summary>
     public ApiResumableUploadCall<TRequest, TResponse> WithCallSettingsOverlay(Func<TRequest, CallSettings> callSettingsOverlayFn) =>
-        new ApiResumableUploadCall<TRequest, TResponse>(
-            StartCall.WithCallSettingsOverlay(callSettingsOverlayFn),
-            UploadChunkCall,
-            UploadFinalizeCall,
-            QueryOffsetCall,
-            FinalizeCall,
-            ResumableUploadSettings,
-            Clock);
+        With(startCall: StartCall.WithCallSettingsOverlay(callSettingsOverlayFn));
 
     internal ApiResumableUploadCall<TRequest, TResponse> WithLogging(ILogger logger) =>
         logger is null
             ? this
-            : new ApiResumableUploadCall<TRequest, TResponse>(
-                StartCall.WithLogging(logger),
-                UploadChunkCall.WithLogging(logger),
-                UploadFinalizeCall.WithLogging(logger),
-                QueryOffsetCall.WithLogging(logger),
-                FinalizeCall.WithLogging(logger),
-                ResumableUploadSettings,
-                Clock);
+            : With(
+                startCall: StartCall.WithLogging(logger),
+                uploadChunkCall: UploadChunkCall.WithLogging(logger),
+                uploadFinalizeCall: UploadFinalizeCall.WithLogging(logger),
+                queryOffsetCall: QueryOffsetCall.WithLogging(logger),
+                finalizeCall: FinalizeCall.WithLogging(logger));
 
     internal ApiResumableUploadCall<TRequest, TResponse> WithTracing(ActivitySource activitySource) =>
         activitySource is null
             ? this
-            : new ApiResumableUploadCall<TRequest, TResponse>(
-                StartCall.WithTracing(activitySource),
-                UploadChunkCall.WithTracing(activitySource),
-                UploadFinalizeCall.WithTracing(activitySource),
-                QueryOffsetCall.WithTracing(activitySource),
-                FinalizeCall.WithTracing(activitySource),
-                ResumableUploadSettings,
-                Clock);
+            : With(
+                startCall: StartCall.WithTracing(activitySource),
+                uploadChunkCall: UploadChunkCall.WithTracing(activitySource),
+                uploadFinalizeCall: UploadFinalizeCall.WithTracing(activitySource),
+                queryOffsetCall: QueryOffsetCall.WithTracing(activitySource),
+                finalizeCall: FinalizeCall.WithTracing(activitySource));
 
     /// <summary>
     /// Constructs a new <see cref="ApiResumableUploadCall{TRequest, TResponse}"/> with retry applied to all underlying sub-calls.
     /// </summary>
     internal ApiResumableUploadCall<TRequest, TResponse> WithRetry(IClock clock, IScheduler scheduler, ILogger retryLogger) =>
-        new ApiResumableUploadCall<TRequest, TResponse>(
-            StartCall.WithRetry(clock, scheduler, retryLogger),
-            UploadChunkCall.WithRetry(clock, scheduler, retryLogger),
-            UploadFinalizeCall.WithRetry(clock, scheduler, retryLogger),
-            QueryOffsetCall.WithRetry(clock, scheduler, retryLogger),
-            FinalizeCall.WithRetry(clock, scheduler, retryLogger),
-            ResumableUploadSettings,
-            clock ?? Clock);
+        With(
+            startCall: StartCall.WithRetry(clock, scheduler, retryLogger),
+            uploadChunkCall: UploadChunkCall.WithRetry(clock, scheduler, retryLogger),
+            uploadFinalizeCall: UploadFinalizeCall.WithRetry(clock, scheduler, retryLogger),
+            queryOffsetCall: QueryOffsetCall.WithRetry(clock, scheduler, retryLogger),
+            finalizeCall: FinalizeCall.WithRetry(clock, scheduler, retryLogger),
+            clock: clock);
 
     /// <summary>
     /// Constructs a new <see cref="ApiResumableUploadCall{TRequest, TResponse}"/> that applies an x-goog-request-params header to the <see cref="StartCall"/>.
     /// </summary>
     public ApiResumableUploadCall<TRequest, TResponse> WithGoogleRequestParam(string parameterName, Func<TRequest, string> valueSelector) =>
-        new ApiResumableUploadCall<TRequest, TResponse>(
-            StartCall.WithGoogleRequestParam(parameterName, valueSelector),
-            UploadChunkCall,
-            UploadFinalizeCall,
-            QueryOffsetCall,
-            FinalizeCall,
-            ResumableUploadSettings,
-            Clock);
+        With(startCall: StartCall.WithGoogleRequestParam(parameterName, valueSelector));
 
     /// <summary>
     /// Constructs a new <see cref="ApiResumableUploadCall{TRequest, TResponse}"/> that applies an extracted routing header to the <see cref="StartCall"/>.
     /// </summary>
     public ApiResumableUploadCall<TRequest, TResponse> WithExtractedGoogleRequestParam(RoutingHeaderExtractor<TRequest> extractor) =>
-        new ApiResumableUploadCall<TRequest, TResponse>(
-            StartCall.WithExtractedGoogleRequestParam(extractor),
-            UploadChunkCall,
-            UploadFinalizeCall,
-            QueryOffsetCall,
-            FinalizeCall,
-            ResumableUploadSettings,
-            Clock);
+        With(startCall: StartCall.WithExtractedGoogleRequestParam(extractor));
 }

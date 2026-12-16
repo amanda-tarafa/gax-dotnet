@@ -6,8 +6,13 @@
  */
 
 using Google.Api.Gax.Testing;
+using Google.Protobuf;
+using Google.Protobuf.Reflection;
 using Grpc.Core;
+using Microsoft.Extensions.Logging.Abstractions;
 using System;
+using System.Diagnostics;
+using System.Net.Http;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -178,6 +183,98 @@ public class ApiResumableUploadCallTest
         Assert.NotSame(call.QueryOffsetCall, updatedCall.QueryOffsetCall);
         Assert.NotSame(call.FinalizeCall, updatedCall.FinalizeCall);
         Assert.Same(call.Clock, updatedCall.Clock);
+    }
+
+    [Theory]
+    [InlineData("https://origin-a.example/", true)]
+    [InlineData("http://localhost:8080/", false)]
+    public void Create_PropagatesChannelBaseAddressAndIsSecureChannel(string baseAddressString, bool isSecure)
+    {
+        var baseAddress = new Uri(baseAddressString);
+        var credentials = isSecure ? ChannelCredentials.SecureSsl : ChannelCredentials.Insecure;
+        var call = CreateRestBackedCall(baseAddress, credentials);
+
+        Assert.Equal(baseAddress, call.ChannelBaseAddress);
+        Assert.Equal(isSecure, call.IsSecureChannel);
+    }
+
+    [Fact]
+    public void AllSevenWithMethods_PreserveChannelBaseAddressAndIsSecureChannel()
+    {
+        var expectedBaseAddress = new Uri("https://origin-a.example/");
+        var call = CreateRestBackedCall(expectedBaseAddress, ChannelCredentials.SecureSsl);
+
+        using var activitySource = new ActivitySource("Google.Api.Gax.Grpc.Rest.Tests");
+        var extractor = new RoutingHeaderExtractor<SimpleRequest>()
+            .WithExtractedParameter("name", "^(.*)$", req => req.Name);
+
+        var variants = new[]
+        {
+            call.WithMergedBaseCallSettings(CallSettings.FromHeader("x-test", "1")),
+            call.WithCallSettingsOverlay(_ => CallSettings.FromHeader("x-overlay", "1")),
+            call.WithLogging(NullLogger.Instance),
+            call.WithTracing(activitySource),
+            call.WithRetry(SystemClock.Instance, new FakeScheduler(), NullLogger.Instance),
+            call.WithGoogleRequestParam("name", req => req.Name),
+            call.WithExtractedGoogleRequestParam(extractor)
+        };
+
+        foreach (var variant in variants)
+        {
+            Assert.Equal(expectedBaseAddress, variant.ChannelBaseAddress);
+            Assert.True(variant.IsSecureChannel);
+        }
+    }
+
+    private static ApiResumableUploadCall<SimpleRequest, SimpleResponse> CreateRestBackedCall(Uri baseAddress, ChannelCredentials credentials)
+    {
+        var methodProto = new MethodDescriptorProto
+        {
+            Name = "UploadMedia",
+            InputType = ".google.api.gax.grpc.rest.tests.SimpleRequest",
+            OutputType = ".google.api.gax.grpc.rest.tests.SimpleResponse",
+            Options = new MethodOptions()
+        };
+        methodProto.Options.SetExtension(AnnotationsExtensions.Http, new HttpRule { Post = "/v1beta1/media/upload", Body = "*" });
+
+        var fileProto = new FileDescriptorProto
+        {
+            Name = "upload_call_test.proto",
+            Package = "google.showcase.v1beta1",
+            Dependency = { TestServiceReflection.Descriptor.Name, HttpRule.Descriptor.File.Name },
+            Service =
+            {
+                new ServiceDescriptorProto
+                {
+                    Name = "ResumableUploadService",
+                    Method = { methodProto }
+                }
+            }
+        };
+
+        var fileDescriptor = FileDescriptor.FromGeneratedCode(
+            fileProto.ToByteArray(),
+            new[] { TestServiceReflection.Descriptor, HttpRule.Descriptor.File },
+            new GeneratedClrTypeInfo(null, null, null));
+        var apiMetadata = new ApiMetadata("google.showcase.v1beta1", new[] { fileDescriptor });
+        var serviceCollection = RestServiceCollection.Create(apiMetadata);
+        using var httpClient = new HttpClient { BaseAddress = baseAddress };
+        var channel = new RestChannel(serviceCollection, baseAddress.AbsoluteUri, credentials, GrpcChannelOptions.Empty, httpClient);
+        var callInvoker = channel.CreateCallInvoker();
+        var method = new Method<SimpleRequest, SimpleResponse>(
+            MethodType.Unary,
+            "google.showcase.v1beta1.ResumableUploadService",
+            "UploadMedia",
+            Marshallers.Create<SimpleRequest>(req => req.ToByteArray(), SimpleRequest.Parser.ParseFrom),
+            Marshallers.Create<SimpleResponse>(res => res.ToByteArray(), SimpleResponse.Parser.ParseFrom));
+
+        return ApiResumableUploadCall.Create(
+            "UploadMedia",
+            callInvoker,
+            method,
+            startMethodCallSettings: null,
+            ResumableUploadSettings.Default,
+            SystemClock.Instance);
     }
 
     private ApiResumableUploadCall<FakeRequest, FakeResponse> CreateDummyCall()

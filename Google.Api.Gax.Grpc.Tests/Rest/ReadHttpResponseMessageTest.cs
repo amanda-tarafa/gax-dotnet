@@ -7,6 +7,8 @@
 
 using Google.Protobuf.WellKnownTypes;
 using Google.Rpc;
+using System;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using Xunit;
@@ -195,6 +197,27 @@ namespace Google.Api.Gax.Grpc.Rest.Tests
             Assert.Equal((int) GC::StatusCode.Unknown, status.Code);
             Assert.Equal($"Unexpected HTTP status code {statusCode}.", status.Message);
             Assert.Empty(status.Details);
+        }
+
+        [Fact]
+        public void ReadHeaders_UploadUrlEmitsSeparateEntries_OtherMultiValueHeadersJoined()
+        {
+            using var httpResponse = new HttpResponseMessage(HttpStatusCode.OK);
+            httpResponse.Headers.TryAddWithoutValidation(ResumableUploadClient.UploadUrlHeaderName, "https://origin-a.example/upload/one");
+            httpResponse.Headers.TryAddWithoutValidation("x-goog-upload-url", "https://origin-b.example/upload/two");
+            httpResponse.Headers.TryAddWithoutValidation("x-custom-multi", "value1");
+            httpResponse.Headers.TryAddWithoutValidation("x-custom-multi", "value2");
+
+            var metadata = ReadHttpResponseMessage.ReadHeaders(httpResponse.Headers);
+
+            var uploadUrls = metadata
+                .Where(e => string.Equals(e.Key, ResumableUploadClient.UploadUrlHeaderName, StringComparison.OrdinalIgnoreCase))
+                .Select(e => e.Value)
+                .ToArray();
+            Assert.Equal(new[] { "https://origin-a.example/upload/one", "https://origin-b.example/upload/two" }, uploadUrls);
+
+            var customEntry = Assert.Single(metadata, e => string.Equals(e.Key, "x-custom-multi", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal("value1;value2", customEntry.Value);
         }
 
         private static ReadHttpResponseMessage CreateResponse(HttpStatusCode statusCode, string content) =>

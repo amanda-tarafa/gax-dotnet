@@ -33,10 +33,26 @@ internal sealed class StartUploadResponse
     internal StartUploadResponse(Uri uploadUri, string status, int? chunkGranularity = null) =>
         (UploadUri, Status, ChunkGranularity) = (uploadUri, status, chunkGranularity);
 
-    internal static StartUploadResponse FromResponseHeaders(Metadata headers)
+    internal static StartUploadResponse FromResponseHeaders(Metadata headers, Uri expectedBaseAddress = null, bool isSecureChannel = false)
     {
-        string uploadUrlStr = ResumableUploadClient.GetHeaderValue(headers, ResumableUploadClient.UploadUrlHeaderName);
-        Uri uploadUri = uploadUrlStr is not null ? new Uri(uploadUrlStr) : null;
+        string uploadUrlStr = null;
+        if (headers is not null)
+        {
+            int matchCount = 0;
+            foreach (var entry in headers)
+            {
+                if (string.Equals(entry.Key, ResumableUploadClient.UploadUrlHeaderName, StringComparison.OrdinalIgnoreCase))
+                {
+                    matchCount++;
+                    if (matchCount > 1)
+                    {
+                        throw new InvalidOperationException("The upload session response contained multiple upload URIs.");
+                    }
+                    uploadUrlStr = entry.Value;
+                }
+            }
+        }
+        Uri uploadUri = RestUriValidation.ParseStartUploadUri(uploadUrlStr, expectedBaseAddress, isSecureChannel);
         string status = ResumableUploadClient.GetHeaderValue(headers, ResumableUploadClient.StatusHeaderName);
         string granularityStr = ResumableUploadClient.GetHeaderValue(headers, ResumableUploadClient.ChunkGranularityHeaderName);
         int? chunkGranularity = int.TryParse(granularityStr, out int parsedGranularity) ? parsedGranularity : null;

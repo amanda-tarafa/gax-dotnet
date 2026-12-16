@@ -72,7 +72,17 @@ namespace Google.Api.Gax.Grpc.Rest
             var metadata = new Metadata();
             foreach (var header in headers)
             {
-                metadata.Add(header.Key, string.Join(";", header.Value));
+                if (string.Equals(header.Key, ResumableUploadClient.UploadUrlHeaderName, StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (var value in header.Value)
+                    {
+                        metadata.Add(header.Key, value);
+                    }
+                }
+                else
+                {
+                    metadata.Add(header.Key, string.Join(";", header.Value));
+                }
             }
             return metadata;
         }

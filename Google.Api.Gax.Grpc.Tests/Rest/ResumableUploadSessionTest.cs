@@ -481,6 +481,163 @@ public class ResumableUploadSessionTest
         Assert.Equal("OK", result.Result);
     }
 
+    [Theory]
+    [InlineData(null, UriKind.RelativeOrAbsolute)]
+    [InlineData("/upload/session", UriKind.Relative)]
+    [InlineData("ftp://origin-a.example/upload?upload_id=private123", UriKind.Absolute)]
+    [InlineData("http://origin-a.example/upload?upload_id=private123", UriKind.Absolute)]
+    [InlineData("https://user:pass@origin-a.example/upload?id=session-1", UriKind.Absolute)]
+    [InlineData("https://origin-b.example/upload?upload_id=private123", UriKind.Absolute)]
+    public async Task BeginUploadAsync_InvalidStartUploadUri_ThrowsWithoutMutatingSessionAndRemainsReusable(
+        string invalidUriString, UriKind uriKind)
+    {
+        var clock = new FakeClock();
+        int subCallCount = 0;
+        var validUri = new Uri("https://origin-a.example/upload/session-valid");
+        Uri nextStartUri = invalidUriString is null ? null : new Uri(invalidUriString, uriKind);
+
+        var startCall = ApiCall.Create<FakeRequest, StartUploadResponse>(
+            "test#start",
+            (req, options) => CreateAsyncUnaryCall(new StartUploadResponse(nextStartUri, "active")),
+            CallSettings.FromExpiration(Expiration.None), clock);
+        var uploadFinalizeCall = ApiCall.Create<ResumableUploadRequest, UploadChunkResponse<FakeResponse>>(
+            "test#uploadFinalize",
+            (req, options) =>
+            {
+                subCallCount++;
+                Assert.Equal(validUri, req.Uri);
+                return CreateAsyncUnaryCall(new UploadChunkResponse<FakeResponse>(10, "final", new FakeResponse { Result = "OK" }));
+            },
+            CallSettings.FromExpiration(Expiration.None), clock);
+        var subCall = ApiCall.Create<ResumableUploadRequest, UploadChunkResponse<FakeResponse>>(
+            "test#other",
+            (req, options) =>
+            {
+                subCallCount++;
+                return CreateAsyncUnaryCall(new UploadChunkResponse<FakeResponse>(0, "active", null));
+            },
+            CallSettings.FromExpiration(Expiration.None), clock);
+
+        var uploadCall = new ApiResumableUploadCall<FakeRequest, FakeResponse>(
+            startCall, subCall, uploadFinalizeCall, subCall, subCall,
+            ResumableUploadSettings.Default, clock,
+            channelBaseAddress: new Uri("https://origin-a.example/"), isSecureChannel: true);
+
+        var session = uploadCall.CreateSession();
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes("0123456789"));
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => session.BeginUploadAsync(new FakeRequest(), stream));
+        string text = ex.ToString();
+        Assert.DoesNotContain("user:pass", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("session-1", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("private123", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("/upload", text, StringComparison.Ordinal);
+        Assert.Null(session.UploadUri);
+        Assert.Equal(0, subCallCount);
+
+        nextStartUri = validUri;
+        var result = await session.BeginUploadAsync(new FakeRequest(), stream);
+        Assert.Equal("OK", result.Result);
+        Assert.Equal(validUri, session.UploadUri);
+    }
+
+    [Theory]
+    [InlineData("/upload/session", UriKind.Relative)]
+    [InlineData("ftp://origin-a.example/upload?upload_id=private123", UriKind.Absolute)]
+    [InlineData("http://origin-a.example/upload?upload_id=private123", UriKind.Absolute)]
+    [InlineData("https://user:pass@origin-a.example/upload?id=session-1", UriKind.Absolute)]
+    [InlineData("https://origin-b.example/upload?upload_id=private123", UriKind.Absolute)]
+    public async Task ResumeUploadAsync_InvalidUploadUri_ThrowsArgumentExceptionAndRemainsReusable(
+        string invalidUriString, UriKind uriKind)
+    {
+        var clock = new FakeClock();
+        int callCount = 0;
+        var validUri = new Uri("https://origin-a.example/upload/session-valid");
+
+        var startCall = ApiCall.Create<FakeRequest, StartUploadResponse>(
+            "test#start",
+            (req, options) => throw new InvalidOperationException("Not expected"),
+            CallSettings.FromExpiration(Expiration.None), clock);
+        var uploadFinalizeCall = ApiCall.Create<ResumableUploadRequest, UploadChunkResponse<FakeResponse>>(
+            "test#uploadFinalize",
+            (req, options) =>
+            {
+                callCount++;
+                Assert.Equal(validUri, req.Uri);
+                return CreateAsyncUnaryCall(new UploadChunkResponse<FakeResponse>(10, "final", new FakeResponse { Result = "RESUMED" }));
+            },
+            CallSettings.FromExpiration(Expiration.None), clock);
+        var queryOffsetCall = ApiCall.Create<ResumableUploadRequest, UploadChunkResponse<FakeResponse>>(
+            "test#query",
+            (req, options) =>
+            {
+                callCount++;
+                Assert.Equal(validUri, req.Uri);
+                return CreateAsyncUnaryCall(new UploadChunkResponse<FakeResponse>(0, "active", null));
+            },
+            CallSettings.FromExpiration(Expiration.None), clock);
+
+        var uploadCall = new ApiResumableUploadCall<FakeRequest, FakeResponse>(
+            startCall, uploadFinalizeCall, uploadFinalizeCall, queryOffsetCall, uploadFinalizeCall,
+            ResumableUploadSettings.Default, clock,
+            channelBaseAddress: new Uri("https://origin-a.example/"), isSecureChannel: true);
+
+        var session = uploadCall.CreateSession();
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes("0123456789"));
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() =>
+            session.ResumeUploadAsync(new Uri(invalidUriString, uriKind), stream));
+
+        Assert.Equal("uploadUri", ex.ParamName);
+        string text = ex.ToString();
+        Assert.DoesNotContain("user:pass", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("session-1", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("private123", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("/upload", text, StringComparison.Ordinal);
+        Assert.Null(session.UploadUri);
+        Assert.Equal(0, callCount);
+
+        var result = await session.ResumeUploadAsync(validUri, stream);
+        Assert.Equal("RESUMED", result.Result);
+        Assert.Equal(validUri, session.UploadUri);
+    }
+
+    [Fact]
+    public async Task ResumeUploadAsync_InsecureLoopbackChannel_AcceptsPlaintextLoopbackAlias()
+    {
+        var clock = new FakeClock();
+        var aliasUri = new Uri("http://127.0.0.1:8080/upload?id=session-1");
+
+        var startCall = ApiCall.Create<FakeRequest, StartUploadResponse>(
+            "test#start",
+            (req, options) => throw new InvalidOperationException("Not expected"),
+            CallSettings.FromExpiration(Expiration.None), clock);
+        var uploadFinalizeCall = ApiCall.Create<ResumableUploadRequest, UploadChunkResponse<FakeResponse>>(
+            "test#uploadFinalize",
+            (req, options) =>
+            {
+                Assert.Equal(aliasUri, req.Uri);
+                return CreateAsyncUnaryCall(new UploadChunkResponse<FakeResponse>(10, "final", new FakeResponse { Result = "LOOPBACK_OK" }));
+            },
+            CallSettings.FromExpiration(Expiration.None), clock);
+        var queryOffsetCall = ApiCall.Create<ResumableUploadRequest, UploadChunkResponse<FakeResponse>>(
+            "test#query",
+            (req, options) => CreateAsyncUnaryCall(new UploadChunkResponse<FakeResponse>(0, "active", null)),
+            CallSettings.FromExpiration(Expiration.None), clock);
+
+        var uploadCall = new ApiResumableUploadCall<FakeRequest, FakeResponse>(
+            startCall, uploadFinalizeCall, uploadFinalizeCall, queryOffsetCall, uploadFinalizeCall,
+            ResumableUploadSettings.Default, clock,
+            channelBaseAddress: new Uri("http://localhost:8080/"), isSecureChannel: false);
+
+        var session = uploadCall.CreateSession();
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes("0123456789"));
+
+        var result = await session.ResumeUploadAsync(aliasUri, stream);
+        Assert.Equal("LOOPBACK_OK", result.Result);
+        Assert.Equal(aliasUri, session.UploadUri);
+    }
+
     private class SyncProgress<T> : IProgress<T>
     {
         private readonly Action<T> _handler;
