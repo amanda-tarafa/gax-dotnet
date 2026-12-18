@@ -29,3 +29,31 @@ jobs:
     - name: Build
       run: |
         ./build.sh
+
+  build-windows:
+    runs-on: windows-latest
+    env:
+      DOTNET_NOLOGO: true
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    - name: Configure git for Windows
+      run: |
+        git config --global core.autocrlf false
+        git config --global core.longpaths true
+
+    - name: Check out our repo
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - name: Setup .NET Core 8.0
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+      with:
+        dotnet-version: 8.0.x
+
+    - name: Build and test
+      run: |
+        ./build.sh
